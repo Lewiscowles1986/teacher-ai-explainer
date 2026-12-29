@@ -25,10 +25,11 @@ def main():
     if args.mode == "standalone":
         import uvicorn
 
+        from teacher_ai.config import resolve_bind
         from teacher_ai.standalone import app
 
-        port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 8000
-        uvicorn.run(app, host="0.0.0.0", port=port)
+        host, port = resolve_bind()
+        uvicorn.run(app, host=host, port=port)
     elif args.mode == "mcp":
         print("MCP mode is not yet implemented. Use --mode standalone.")
         sys.exit(1)
