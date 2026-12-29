@@ -29,4 +29,11 @@ export default defineConfig([
       "@typescript-eslint/no-unused-vars": ["error", { varsIgnorePattern: "^[A-Z_]" }],
     },
   },
+  {
+    // Node-side config files run outside the browser and use Node globals.
+    files: ["*.config.{js,ts}", "*.config.*.{js,ts}"],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
 ]);
