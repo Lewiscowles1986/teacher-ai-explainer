@@ -23,11 +23,18 @@ DEFAULT_MODEL = "gemini-2.5-pro"
 
 app = FastAPI()
 
-origins = [
+default_origins = [
     "http://localhost:5173",
     "https://cs598-project-492002.web.app",
     "https://cs598-project-492002.firebaseapp.com",
 ]
+
+# CORS_ORIGINS extends the defaults (comma-separated) so a developer can serve the
+# frontend from a custom port, host, or DNS name without editing this file.
+extra_origins = [
+    origin.strip() for origin in os.environ.get("CORS_ORIGINS", "").split(",") if origin.strip()
+]
+origins = default_origins + extra_origins
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
