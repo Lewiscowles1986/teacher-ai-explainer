@@ -36,3 +36,9 @@ yarn-error.log*
 next-env.d.ts
 __pycache__/
 *.pyc
+
+# python (uv)
+.venv/
+uv.lock.bak
+.pytest_cache/
+.ruff_cache/
