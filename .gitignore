@@ -42,3 +42,6 @@ __pycache__/
 uv.lock.bak
 .pytest_cache/
 .ruff_cache/
+
+# node version manager
+.nvm/
