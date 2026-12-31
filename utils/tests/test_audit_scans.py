@@ -89,7 +89,9 @@ def _trufflehog_finding(file="libs/core/leak.py", line=3,
     """One finding as truffleHog v3.101.0 prints it, with the secret fields kept realistic.
 
     The `Raw`/`RawV2`/`SecretParts` values are what must never reach an annotation, so they are
-    present in every fixture rather than only in the test that checks for them.
+    present in every fixture rather than only in the test that checks for them. They are AWS's
+    documented example pair, which is the one placeholder shape v3.101.0 does not itself report
+    — a merely plausible-looking key is a permanent finding in this repo's own audit.
     """
     finding = {
         "SourceMetadata": {"Data": {"Git": {
@@ -107,12 +109,12 @@ def _trufflehog_finding(file="libs/core/leak.py", line=3,
         "DetectorName": "AWS",
         "DecoderName": "PLAIN",
         "Verified": False,
-        "Raw": "AKIAIOSFODNN7EXAMPLQ",
-        "RawV2": "AKIAIOSFODNN7EXAMPLQ:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-        "Redacted": "AKIAIOSFODNN7EXAMPLQ",
+        "Raw": "AKIAIOSFODNN7EXAMPLE",
+        "RawV2": "AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "Redacted": "AKIAIOSFODNN7EXAMPLE",
         "ExtraData": {"resource_type": "Access key"},
         "StructuredData": None,
-        "SecretParts": {"access_key_id": "AKIAIOSFODNN7EXAMPLQ"},
+        "SecretParts": {"access_key_id": "AKIAIOSFODNN7EXAMPLE"},
     }
     finding.update(overrides)
     return json.dumps(finding)
@@ -156,7 +158,7 @@ def test_trufflehog_never_leaks_the_matched_string():
     [annotation] = audit_scans.trufflehog(finding)
 
     rendered = f"{annotation.title} {annotation.message}"
-    for secret in ("AKIAIOSFODNN7EXAMPLQ", "wJalrXUtnFEMI", "EXAMPLEKEY"):
+    for secret in ("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI", "EXAMPLEKEY"):
         assert secret not in rendered
 
 
@@ -332,7 +334,7 @@ def test_tool_can_suppress_raw_output(capsys, monkeypatch):
 
     captured = capsys.readouterr()
     assert rc == 0
-    assert "AKIAIOSFODNN7EXAMPLQ" not in captured.out
+    assert "AKIAIOSFODNN7EXAMPLE" not in captured.out
     assert "::warning title=truffleHog (AWS)" in captured.out
 
 
@@ -539,6 +541,6 @@ def test_suppressed_output_still_prints_readable_findings(monkeypatch, capsys, t
     rc, out = _run(monkeypatch, capsys, argv, github="false")
 
     assert rc == 0
-    assert "AKIAIOSFODNN7EXAMPLQ" not in out
+    assert "AKIAIOSFODNN7EXAMPLE" not in out
     assert "truffleHog (AWS)" in out
     assert "leak.py:3" in out
