@@ -11,7 +11,7 @@ by the `Layout` CI job) enforces all of this.
 | `libs/` | `teacher_ai_core` | Reusable Python with no server or LLM dependency: `resolve_bind`, `SessionManager`, `Settings`. |
 | `projects/` | `backend` | The deployable backend: standalone FastAPI/WebSocket/LiteLLM server, legacy Vertex AI server, prompt, WS/normalization tests. |
 | `projects/` | `frontend` | The deployable UI: React 19 + Vite + ReactFlow + d3-force. |
-| `utils/` | (the shelf itself) | Repo maintenance only: `check_layout.py`, `sync_requirements.py`. Not a package, not imported by any unit. |
+| `utils/` | (the shelf itself) | Repo maintenance only: `check_layout.py`, `sync_requirements.py`, `annotate.py`. Not a package, not imported by any unit. |
 
 The rules, and why each one earns its place:
 
@@ -94,6 +94,67 @@ uv run --locked python check_layout.py ..   # structure rules
 uv run --locked python sync_requirements.py # refresh projects/backend/requirements.txt
 uv run --locked pytest -v                   # tests for the checks themselves
 ```
+
+### Annotations — GitHub-shaped output, without the repo depending on GitHub
+
+`utils/annotate.py` translates a script's failures into `::error` / `::warning` / `::notice`
+workflow commands, which GitHub's runner renders as inline annotations with the file and line
+that has to change. Nothing else understands that syntax, so the plugin is the only place it
+exists and it stays silent unless the environment asks for it:
+
+| Variable | Effect |
+|----------|--------|
+| `GITHUB_ACTIONS=true` | Set by GitHub's runner. Turns annotations on. |
+| `ANNOTATIONS=off` | Turns them off anywhere, including on GitHub. |
+| `ANNOTATIONS=on` | Explicit opt-in; still requires `GITHUB_ACTIONS`. |
+
+Scripts call `annotate.error(...)` unconditionally and print a human-readable line next to it,
+so a local run stays readable and a CI run gets both. `annotate.run(main)` turns an unexpected
+exception (a malformed `pyproject.toml`, say) into an annotation instead of a bare traceback.
+The same idea drives the tools that support it natively, selected by `ci.yml`'s workflow-level
+`env` so local invocations keep their normal format:
+
+- `RUFF_OUTPUT_FORMAT=--output-format=github` — ruff emits one `::error` per finding (empty
+  locally, so `ruff check` keeps its human format).
+- `ANNOTATIONS` selects `--format=./eslint-github-formatter.mjs` in `npm run lint`, a small
+  local ESLint formatter; ESLint v9 ships no GitHub formatter of its own.
+
+`audit.yml` keeps `continue-on-error` on every scan so a vulnerable dependency never blocks a
+PR. To stop that masking a broken audit, findings are annotated and a scan that could not run
+never reads as a clean one:
+
+- `utils/audit_scan.py <scan> -- [command...]` runs a scanner and turns findings into
+  annotations. The scan name (`bandit`, `npm`, `pip-audit`, `trufflehog`) selects the binary
+  and the parser, so the command after `--` is just the tool's own flags. Parsers live in
+  `utils/audit_scans.py` as pure functions, so the severity policy is testable:
+  bandit `HIGH→error, MEDIUM→warning, LOW→notice`; npm `critical/high→error,
+  moderate→warning, low/info→notice`; pip-audit advisories are aggregated per package
+  (`litellm 1.63.0: 32 known vulnerabilities; upgrade to 1.82.0 or later`) and point at the
+  line of `requirements.txt` holding the pin; truffleHog findings name the ref and path.
+- **The step always exits 0.** Severity is carried by the annotations, so an exit status would
+  be a second, contradictory signal: under `continue-on-error` any non-zero exit makes GitHub
+  post its own untitled "Process completed with exit code N" failure, which looks identical
+  whether a dependency is vulnerable or the scanner is broken. A scanner that cannot be
+  executed still fails loudly (127) with an error annotation.
+- A parser returns `[]` for "read it, found nothing" and `None` for "could not read it". That
+  distinction is why an unreadable report warns instead of passing as clean — the reason the
+  wrong truffleHog went unnoticed for months.
+- truffleHog's raw JSON is **not** echoed (`echo=False`): it contains the matched credential,
+  and a workflow log on a public repo is public.
+- Annotations are capped below GitHub's 10-errors/10-warnings-per-step limit by aggregating,
+  not truncating: npm reports only direct dependencies, because a transitive advisory appears
+  once per path that reaches it.
+- `workflow_dispatch` is enabled for ad-hoc audits.
+
+Verify changes with the annotations API, not the step log — the log looks fine either way:
+
+```sh
+gh api repos/<owner>/<repo>/actions/runs/<run>/jobs --jq '.jobs[0].id'   # then
+gh api repos/<owner>/<repo>/check-runs/<job>/annotations
+```
+
+Annotations with no file land on `.github` in that output. That is GitHub anchoring them to
+the workflow step, not a bug in the annotation.
 
 ### Task runner (any OS)
 ```sh

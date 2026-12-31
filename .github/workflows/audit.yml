@@ -38,19 +38,53 @@ jobs:
       - name: Backend pin list is index-resolvable
         run: pip install --dry-run --quiet -r projects/backend/requirements.txt
 
+      # Every scan runs through utils/audit_scan.py so findings become annotations. The steps
+      # below are deliberately cwd-free (pass --prefix rather than working-directory) —
+      # `../utils/audit_scan.py` from projects/frontend does not exist and silently killed the
+      # npm step on the first attempt.
       - name: pip-audit (backend pin list)
-        run: pip-audit -r projects/backend/requirements.txt
+        if: always()
+        run: |
+          python utils/audit_scan.py pip-audit -- \
+            -r projects/backend/requirements.txt --format json
         continue-on-error: true
 
+      # npm audit reports its dependency *tree*: 30 packages flagged here are 30 rows saying
+      # the same thing, and 10 errors is GitHub's per-step cap. Only the direct vulnerabilities
+      # (depth 0) are annotated, so the annotations are the handful someone can act on.
       - name: npm audit (frontend)
-        run: npm audit
-        working-directory: projects/frontend
+        if: always()
+        run: |
+          python utils/audit_scan.py npm -- \
+            audit --json --prefix projects/frontend --audit-level=none
         continue-on-error: true
 
+      # `*/tests` excluded nothing — the glob matches a path ending in one component named
+      # `tests`, not the tree beneath it — so 49 of 50 findings were assertions in test files.
       - name: bandit (Python SAST)
-        run: bandit -r libs projects/backend -x "*/tests,/.venv"
+        if: always()
+        run: |
+          python utils/audit_scan.py bandit -- \
+            -r libs projects/backend -x "*/tests/*,/.venv" -f json
         continue-on-error: true
 
+      # The PyPI `trufflehog` is the v2 Python tool, not the v3 Go binary: it takes a git URL,
+      # not a filesystem, and has no --fail. The old `trufflehog filesystem . --fail` failed
+      # with "unrecognized arguments" on every run and the warning was the only sign.
+      #
+      # --entropy False matters more than it looks: entropy mode reports every sha256 in
+      # uv.lock and package-lock.json, which was 21 findings of pure noise from this repo.
+      # --regex keeps the high-signal pattern checks. Scanning the public URL rather than the
+      # checkout also covers history, and is passed the ref being built when there is one.
+      #
+      # TODO: replace with the v3 Go binary, which scans a filesystem and verifies live
+      # credentials. That is a dependency change, tracked separately from this annotation work.
       - name: truffleHog (Secrets)
-        run: trufflehog filesystem . --fail
+        if: always()
+        env:
+          REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          python utils/audit_scan.py trufflehog -- \
+            --json --entropy False --regex --max_depth 50 \
+              --branch "$REF" "${{ github.server_url }}/${{ github.repository }}.git"
         continue-on-error: true
