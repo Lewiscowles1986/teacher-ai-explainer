@@ -3,7 +3,7 @@
 import tempfile
 from pathlib import Path
 
-from teacher_ai.session_manager import SessionManager
+from teacher_ai_core.session_manager import SessionManager
 
 
 def test_create_and_get_session():

@@ -25,5 +25,6 @@ install_just() {
 install_uv
 install_just
 
-# uv creates .venv and installs from uv.lock; npm ci installs from package-lock.json.
+# `just install` syncs every unit from its own lock file: one uv environment per Python
+# unit (libs/teacher_ai_core, projects/backend, utils) plus npm ci for projects/frontend.
 just install

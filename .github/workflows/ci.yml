@@ -1,9 +1,13 @@
-# CI pipeline — runs on push/PR to main: lint, type check, test, build
+# CI pipeline — one job per unit, matching the libs/projects/utils shelves.
+#
+# Each job is scoped to its own directory and its own lock file, so a change to the frontend
+# cannot break the Python matrix and vice versa. `layout` runs first because it is cheap and
+# explains the structure to whoever is reading a red check.
 name: CI
 
 on:
   push:
-    branches: [main, chore/typescriptmigration]
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -12,13 +16,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  backend:
-    name: Backend (Python ${{ matrix.python-version }})
+  layout:
+    name: Layout
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: true
+          cache-dependency-glob: utils/uv.lock
+          python-version: "3.11"
+
+      - name: Install repo tooling
+        working-directory: utils
+        run: uv sync --locked
+
+      - name: Check libs/projects/utils contract
+        working-directory: utils
+        run: uv run --locked python check_layout.py ..
+
+      - name: Test the layout rules
+        working-directory: utils
+        run: uv run --locked pytest -v
+
+  lib:
+    name: libs/teacher_ai_core (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]
-
+    defaults:
+      run:
+        working-directory: libs/teacher_ai_core
     steps:
       - uses: actions/checkout@v4
 
@@ -27,25 +58,53 @@ jobs:
         with:
           version: "0.14.0"
           enable-cache: true
-          cache-dependency-glob: uv.lock
+          cache-dependency-glob: libs/teacher_ai_core/uv.lock
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
         run: uv sync --locked
 
       - name: Lint (ruff)
-        run: uv run ruff check .
+        run: uv run --locked ruff check ../..
 
       - name: Test (pytest)
-        run: uv run pytest tests/ -v
+        run: uv run --locked pytest -v
+
+  backend:
+    name: projects/backend (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    defaults:
+      run:
+        working-directory: projects/backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: true
+          cache-dependency-glob: projects/backend/uv.lock
+          python-version: ${{ matrix.python-version }}
+
+      # The backend depends on libs/teacher_ai_core by path, so it is built from source here.
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint (ruff)
+        run: uv run --locked ruff check ../..
+
+      - name: Test (pytest)
+        run: uv run --locked pytest -v
 
   frontend:
-    name: Frontend
+    name: projects/frontend
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: whiteboard-dashboard
-
+        working-directory: projects/frontend
     steps:
       - uses: actions/checkout@v4
 
@@ -53,7 +112,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: whiteboard-dashboard/package-lock.json
+          cache-dependency-path: projects/frontend/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -62,10 +121,10 @@ jobs:
         run: npm run lint
 
       - name: Type check (tsc)
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
       - name: Test (vitest)
-        run: npx vitest run
+        run: npm run test
 
       - name: Build
         run: npm run build

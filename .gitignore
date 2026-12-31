@@ -1,19 +1,14 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
 # dependencies
-/node_modules
-/.pnp
-.pnp.js
+node_modules/
 
 # testing
-/coverage
-
-# next.js
-/.next/
-/out/
+coverage/
 
 # production
-/build
+dist/
+build/
 
 # misc
 .DS_Store
@@ -28,16 +23,14 @@ yarn-error.log*
 .env*.local
 .env
 
-# vercel
-.vercel
-
 # typescript
 *.tsbuildinfo
-next-env.d.ts
+
+# python
 __pycache__/
 *.pyc
 
-# python (uv)
+# python (uv) — every unit has its own environment
 .venv/
 uv.lock.bak
 .pytest_cache/

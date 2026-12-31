@@ -1,0 +1,24 @@
+# Shared library: configuration, session persistence, and settings.
+# Depends on nothing in this repo; must never import from projects/.
+[project]
+name = "teacher-ai-core"
+version = "0.1.0"
+description = "Reusable pieces of Teacher AI Explainer: bind resolution, session store, settings"
+requires-python = ">=3.11,<3.13"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["teacher_ai_core"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

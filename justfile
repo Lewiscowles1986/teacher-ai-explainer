@@ -1,10 +1,20 @@
 # Teacher AI Explainer — developer tasks
 # Works on macOS, Linux, and Windows (PowerShell). Run `just` to list recipes.
+#
+# The repo is split into three shelves (see AGENTS.md → Project structure):
+#   libs/       reusable units, no dependency on projects/
+#   projects/   deployable units (backend = Python, frontend = Node)
+#   utils/      repo maintenance tooling
+# Each unit has its own manifest and lock file; this justfile is the one entry point that
+# spans them, so nothing depends on uv workspaces or npm workspaces holding it together.
 
 set windows-shell := ["powershell", "-NoProfile", "-Command"]
 set dotenv-load := true
 
-frontend_dir := "whiteboard-dashboard"
+backend_dir := "projects/backend"
+frontend_dir := "projects/frontend"
+lib_dir := "libs/teacher_ai_core"
+utils_dir := "utils"
 
 # List available recipes
 default:
@@ -25,10 +35,16 @@ bootstrap:
     echo "Toolchain OK: uv $(uv --version | cut -d' ' -f2), node $(node -v)"
     just install
 
-# Sync Python (uv) and Node (npm) dependencies from the lock files
+# Sync every unit from its own lock file
 install:
-    uv sync --locked
+    cd {{lib_dir}} && uv sync --locked
+    cd {{backend_dir}} && uv sync --locked
+    cd {{utils_dir}} && uv sync --locked
     cd {{frontend_dir}} && npm ci
+
+# Fail if the layout drifted from the libs/projects/utils contract (also runs in `test`)
+check:
+    cd {{utils_dir}} && uv run --locked python check_layout.py ..
 
 # Run both servers (backend :8000, frontend :5173)
 [parallel]
@@ -36,26 +52,40 @@ dev: dev-backend dev-frontend
 
 # Backend only on :8000
 dev-backend:
-    uv run python teacher_ai.py
+    cd {{backend_dir}} && uv run --locked python teacher_ai.py
 
 # Frontend only on :5173 (FE_HOST/FE_PORT come from .env; Vite never reads PORT)
 dev-frontend:
     cd {{frontend_dir}} && npm run dev
 
-# Lint, type check, and test everything the same way CI does
-test: lint-backend test-backend lint-frontend test-frontend
+# Lint, type check, and test every unit the same way CI does
+test: check lint test-python test-frontend build-frontend
 
-# pytest on the backend test suite
+test-python: test-lib test-backend test-utils
+
+# pytest for the shared library
+test-lib:
+    cd {{lib_dir}} && uv run --locked pytest -v
+
+# pytest for the backend
 test-backend:
-    uv run pytest tests/ -v
+    cd {{backend_dir}} && uv run --locked pytest -v
 
-# ruff lint for the backend
-lint-backend:
-    uv run ruff check .
+# pytest for the repo tooling (includes the layout rules)
+test-utils:
+    cd {{utils_dir}} && uv run --locked pytest -v
 
-# ruff autoformat for the backend
-format-backend:
-    uv run ruff format .
+# ruff for every Python unit, using the root ruff.toml
+lint: lint-python lint-frontend
+
+# One ruff invocation covers libs/, projects/backend, and utils/ — ruff finds the root
+# ruff.toml by walking up from each file, so there is a single rule set for the whole repo.
+lint-python:
+    cd {{utils_dir}} && uv run --locked ruff check ../libs ../projects ../utils
+
+# ruff format for every Python unit
+format-python:
+    cd {{utils_dir}} && uv run --locked ruff format ../libs ../projects ../utils
 
 # eslint + tsc --noEmit for the frontend
 lint-frontend:
@@ -69,16 +99,18 @@ test-frontend:
 build-frontend:
     cd {{frontend_dir}} && npm run build
 
-# Re-lock dependencies and refresh the explicit top-level pins in requirements.txt
+# Re-lock Python units and refresh the backend's requirements.txt
 lock:
-    uv lock
-    uv run --no-project python scripts/sync_requirements.py
+    cd {{lib_dir}} && uv lock
+    cd {{backend_dir}} && uv lock
+    cd {{utils_dir}} && uv lock
+    cd {{utils_dir}} && uv run --no-project python sync_requirements.py
 
 # Security: bandit SAST (non-fatal) then pip-audit, which decides the exit code
 audit:
-    -uvx bandit -r . -x tests/,./.venv
-    uvx pip-audit -r requirements.txt
+    -uvx bandit -r libs {{backend_dir}} -x "*/.venv,*/tests"
+    uvx pip-audit -r {{backend_dir}}/requirements.txt
 
 # Remove generated environments and build output (cross-platform via Python)
 clean:
-    uv run --no-project python -c "import shutil; [shutil.rmtree(p, ignore_errors=True) for p in ['.venv', '{{frontend_dir}}/node_modules', '{{frontend_dir}}/dist']]; print('cleaned')"
+    uv run --no-project python -c "import shutil; [shutil.rmtree(p, ignore_errors=True) for p in ['{{lib_dir}}/.venv', '{{backend_dir}}/.venv', '{{utils_dir}}/.venv', '{{frontend_dir}}/node_modules', '{{frontend_dir}}/dist']]; print('cleaned')"

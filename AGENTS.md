@@ -2,49 +2,110 @@
 
 ## Project structure
 
-Two independent sub-projects, **not** a monorepo:
+Three shelves. A **unit** is a directory that owns a manifest and a committed lock file; every
+unit is buildable, lintable, and testable on its own. `just check` (also run by `just test` and
+by the `Layout` CI job) enforces all of this.
 
-| Layer | Location | Entrypoint | Tech |
-|-------|----------|------------|------|
-| Backend | `/` (root) | `main.py` (legacy), `teacher_ai.py` (new) | FastAPI + WebSocket + LiteLLM |
-| Backend package | `teacher_ai/` | `standalone.py` | LiteLLM, FastAPI |
-| Frontend | `whiteboard-dashboard/` | `src/main.tsx` | React 19 + Vite + ReactFlow + d3-force |
+| Shelf | Unit | What belongs here |
+|-------|------|-------------------|
+| `libs/` | `teacher_ai_core` | Reusable Python with no server or LLM dependency: `resolve_bind`, `SessionManager`, `Settings`. |
+| `projects/` | `backend` | The deployable backend: standalone FastAPI/WebSocket/LiteLLM server, legacy Vertex AI server, prompt, WS/normalization tests. |
+| `projects/` | `frontend` | The deployable UI: React 19 + Vite + ReactFlow + d3-force. |
+| `utils/` | (the shelf itself) | Repo maintenance only: `check_layout.py`, `sync_requirements.py`. Not a package, not imported by any unit. |
+
+The rules, and why each one earns its place:
+
+- **`libs/` may not depend on `projects/`.** This is the whole dependency graph in one sentence:
+  libs are the bottom. `check_layout.py` parses imports and fails the build on a violation, so the
+  graph cannot quietly invert.
+- **One language per unit.** A directory holding both `pyproject.toml` and `package.json` would
+  force CI to guess which toolchain owns it. Split it into two units instead.
+- **One unit exactly one level below its shelf**, with `pyproject.toml` (Python, plus `uv.lock`)
+  or `package.json` (Node, plus `package-lock.json`). That fixed depth is what lets CI, `just`,
+  and `check_layout.py` enumerate units without a registry.
+- **Nothing lives at the repo root except the shelves and a short allow-list** (`.github`,
+  `.devcontainer`, `justfile`, `ruff.toml`, `README.md`, `AGENTS.md`, `openspec`, dotfiles).
+  `FORBIDDEN_ROOT_FILES` in `check_layout.py` names the files that used to sit at the root and
+  must not come back.
+- **`utils/` is the escape hatch for repo glue** — code that is neither a package nor a library
+  relating to the product. If it only exists to keep the monorepo honest, it goes there.
+
+Two dependency mechanisms are deliberately *not* used as the load-bearing structure:
+
+- No **uv workspace**. A workspace would force every Python unit to share one lock file and one
+  resolution, which defeats "isolate Python units". Each unit is its own uv project; the backend
+  consumes the lib by path (`[tool.uv.sources]`), so `cd projects/backend && uv sync` is
+  self-contained.
+- No **npm workspace**. The frontend is the only Node unit today; a workspace would add a root
+  `package.json` — exactly the stale-root-manifest problem this structure removed.
+
+Cross-stack orchestration lives in the `justfile` (a recipe per unit) and in CI (a job per unit).
+Neither is a package manager, so neither can be the sole thing holding the repo together.
+
+### Adding a unit
+
+1. Create `libs/<name>/` or `projects/<name>/` with one manifest and its lock file.
+2. Depend downward only: a project may use a lib, never the reverse.
+3. Add a `just` recipe if it needs a non-default command, and a CI job if it is deployable.
+4. Run `just check` before pushing.
 
 ## Commands
 
-### Frontend (`whiteboard-dashboard/`)
+Each unit is its own uv project / npm project, so commands run from the unit directory. The
+`justfile` is the cross-stack driver; use it unless you are debugging one unit.
+
+### Frontend (`projects/frontend/`)
 ```sh
 npm run dev      # Vite dev server (localhost:5173)
 npm run build    # Vite build → dist/
 npm run lint     # ESLint v9 (flat config)
-npm run typecheck # tsc --noEmit
+npm run typecheck # tsc --noEmit, both tsconfig projects
+npm run test     # vitest
 npm run preview  # Vite preview
 ```
 
-### Backend (root) — managed by uv
+### Backend (`projects/backend/`) — its own uv project
 ```sh
-uv sync --locked                      # install from uv.lock into .venv
-uv run python teacher_ai.py           # standalone mode (default, LiteLLM + WebSocket)
-uv run python teacher_ai.py --mode mcp # MCP mode (not yet implemented)
-uv run uvicorn main:app --reload      # legacy dev server (Vertex AI)
-uv run pytest tests/ -v               # run backend tests
-uv run ruff check .                   # lint backend
+uv sync --locked                       # install from projects/backend/uv.lock into its .venv
+uv run --locked python teacher_ai.py   # standalone mode (default, LiteLLM + WebSocket)
+uv run --locked python teacher_ai.py --mode mcp # MCP mode (not yet implemented)
+uv run --locked uvicorn main:app --reload       # legacy dev server (Vertex AI)
+uv run --locked pytest -v              # backend tests
 ```
 
-Dependencies live in `pyproject.toml` (`[project]` + `[dependency-groups]`) and are locked
-in `uv.lock`. `requirements.txt` mirrors only the explicit top-level pins from
-`[project].dependencies` (not a full transitive export) and is regenerated by
-`scripts/sync_requirements.py` — never edit it by hand; run `just lock` after changing dependencies.
+The backend depends on `libs/teacher_ai_core` **by path** (`[tool.uv.sources]`), so
+`uv sync` here builds the lib from source — there is no publish step and no shared workspace
+lock file. `requirements.txt` in this directory mirrors only the explicit top-level pins from
+`[project].dependencies` (not a transitive export) and is regenerated by
+`utils/sync_requirements.py` — never edit it by hand; run `just lock` instead.
+
+### Shared library (`libs/teacher_ai_core/`) — its own uv project
+```sh
+uv sync --locked   # pytest + ruff only; the lib has no runtime dependencies
+uv run --locked pytest -v
+```
+
+### Repo tooling (`utils/`) — virtual uv project
+```sh
+uv run --locked python check_layout.py ..   # structure rules
+uv run --locked python sync_requirements.py # refresh projects/backend/requirements.txt
+uv run --locked pytest -v                   # tests for the checks themselves
+```
 
 ### Task runner (any OS)
 ```sh
 just            # list recipes
-just install    # uv sync + npm ci
+just install    # sync every unit from its own lock file
+just check      # layout rules only
 just dev        # backend :8000 + frontend :5173
-just test       # full CI-equivalent suite
+just test       # full CI-equivalent suite (layout + lint + all tests + frontend build)
 just audit      # pip-audit + bandit
-just lock       # regenerate uv.lock and requirements.txt
+just lock       # re-lock every Python unit, then refresh requirements.txt
 ```
+
+Ruff is configured once at the repo root (`ruff.toml`, inherited by every Python unit — no unit
+defines its own `[tool.ruff]`). `just lint-python` passes the three code directories explicitly,
+so it never wanders above the repo root.
 
 ### Dev container
 `.devcontainer/` pins Python 3.11, Node 22, uv, and just, and runs `just install` on create.
@@ -52,24 +113,34 @@ Verify changes with `devcontainer up --workspace-folder .` then
 `devcontainer exec --workspace-folder . bash -lc 'just test'`.
 
 ### CI/CD
-GitHub Actions workflows in `.github/workflows/`:
-- `ci.yml` — runs on push/PR to main: lint (ruff + eslint), type check (tsc), test (pytest + vitest), build (vite). Backend uses `astral-sh/setup-uv` with `uv sync --locked` across a Python 3.11/3.12 matrix; frontend uses Node 22.
-- `audit.yml` — weekly security audit (pip-audit, npm audit, bandit, truffleHog). All steps are `continue-on-error: true`, so this job never fails a PR.
+GitHub Actions workflows in `.github/workflows/`, one job per unit:
+- `ci.yml` — `Layout` (structure rules + their tests), `libs/teacher_ai_core` and
+  `projects/backend` on a Python 3.11/3.12 matrix, and `projects/frontend` (eslint, tsc,
+  vitest, vite build). Each job caches against its own lock file and runs with
+  `working-directory` set to its unit.
+- `audit.yml` — weekly security audit (pip-audit against the backend pin list, npm audit for
+  the frontend, bandit over `libs` and `projects/backend`, truffleHog). All steps are
+  `continue-on-error: true`, so this job never fails a PR.
 - The fastest local equivalent of CI is `just test`.
 
 ## Critical gotchas
 
-- **WebSocket URL is hardcoded** in `App.tsx:96` to a Cloud Run deployment. For local dev, change to `ws://localhost:8000/ws/reason`.
+- **WebSocket URL is hardcoded** in `projects/frontend/src/App.tsx` to a Cloud Run deployment. For local dev, change to `ws://localhost:8000/ws/reason`.
 - **Env vars are namespaced per server**: `BE_PORT`/`BE_HOST` for the backend, `FE_PORT`/`FE_HOST` for Vite.
-  The backend resolves in `teacher_ai/config.py:resolve_bind` (unit-tested in `tests/test_config.py`):
+  The backend resolves in `libs/teacher_ai_core/teacher_ai_core/config.py:resolve_bind`
+  (unit-tested in `libs/teacher_ai_core/tests/test_config.py`):
   on Cloud Run (`K_SERVICE` set) `PORT` wins over `BE_PORT`; locally `BE_PORT` wins, with `PORT`
   as fallback. Vite never reads `PORT`.
   `FE_ALLOWED_HOSTS` is needed to serve Vite behind a custom DNS name (Vite rejects unknown
   Host headers with 403), and `CORS_ORIGINS` extends the backend's allowed origins.
-- **No `.env` files committed.** Backend requires `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_LOCATION` for legacy `main.py`, or `LLM_PROVIDER` + `LLM_API_KEY` for `teacher_ai.py`. The `justfile` sets `dotenv-load := true`, so a local `.env` is picked up automatically.
-- **Tailwind v4** is in devDeps but has no config and is not imported in CSS — likely unused.
-- **`.gitignore`** has Next.js entries (`/.next/`, `/out/`) — stale from template.
-- **Root `package.json` is stale** — only exists for hoisted deps. Real frontend is in `whiteboard-dashboard/`.
+- **No `.env` files committed.** Backend requires `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_LOCATION` for legacy `projects/backend/main.py`, or `LLM_PROVIDER` + `LLM_API_KEY` for `projects/backend/teacher_ai.py`. The `justfile` sets `dotenv-load := true`, so a local `.env` is picked up automatically.
+- **Tailwind v4** is in the frontend devDeps but has no config and is not imported in CSS — likely unused.
+- **There is no root `pyproject.toml` or `package.json`**, by design. If you find yourself needing
+  one, the thing you want is a new unit under `libs/` or `projects/` plus a `justfile` recipe.
+- **The system prompt is resolved from the package file**, not the cwd
+  (`projects/backend/teacher_ai/standalone.py` → `SYSTEM_PROMPT_PATH`), so `just dev-backend`,
+  a bare `python teacher_ai.py` from `projects/backend`, and the container all agree. Do not
+  reintroduce `open("System_Prompt.md")`.
 - **One Vite config**: `vite.config.ts` (the duplicate `vite.config.js` was removed). Vite
   resolves configs in the order `.js`, `.mjs`, `.ts`, … so a stray `vite.config.js` silently
   wins over the TypeScript one — keep exactly one.
@@ -79,8 +150,13 @@ GitHub Actions workflows in `.github/workflows/`:
 - **Node 20 is too old** for this frontend: `vite` requires `^20.19.0 || >=22.12.0` and
   `vitest` 4 requires `^20.0.0 || ^22.0.0 || >=24.0.0`. Node 22 is the pinned target.
 - **`uv audit` exists but is experimental** (needs `[tool.uv] preview-features = ["audit-command"]`).
-  CI still uses `pip-audit`; `just audit` runs it against `requirements.txt`, so only the
-  explicit top-level pins are scanned (use `uv audit` manually for the full resolved tree).
+  CI still uses `pip-audit`; `just audit` runs it against `projects/backend/requirements.txt`, so
+  only the explicit top-level pins are scanned (use `uv audit` per unit for the full resolved tree).
+- **Each Python unit picks its own interpreter** from its own `.venv` — a host with only Python
+  3.12 will silently use 3.12 even though `.python-version` says 3.11. CI pins the matrix
+  explicitly; locally, run `uv sync --python 3.11` if you need to reproduce a 3.11-only bug.
+- **`just` recipes `cd` into the unit.** Running `uv run` at the repo root will not find a
+  project; that is the structure working as intended, not a bug.
 
 ## Working in increments
 
@@ -102,9 +178,10 @@ files do not count toward what a reviewer must read.
 
 ## Architecture
 
-- **Dual-mode entrypoint:** `teacher_ai.py --mode standalone|mcp` (default: standalone).
-- **Standalone mode** (`teacher_ai/standalone.py`): FastAPI + WebSocket + LiteLLM. Calls any LLM provider via `LLM_PROVIDER` env var (e.g. `gemini/gemini-2.5-pro`, `openai/gpt-4o`, `anthropic/claude-sonnet-4-20250514`, `ollama/llama3.1`). LiteLLM telemetry disabled by default.
-- **Legacy mode** (`main.py`): FastAPI + Vertex AI Gemini. Requires GCP project/location env vars.
-- Frontend: `FlowBoard` component manages ReactFlow graph + d3-force layout + WebSocket client + conversation history sidebar. Custom node type `mathNode` renders KaTeX via `react-markdown` + `remark-math` + `rehype-katex`.
+- **Dual-mode entrypoint:** `projects/backend/teacher_ai.py --mode standalone|mcp` (default: standalone).
+- **Standalone mode** (`projects/backend/teacher_ai/standalone.py`): FastAPI + WebSocket + LiteLLM. Calls any LLM provider via `LLM_PROVIDER` env var (e.g. `gemini/gemini-2.5-pro`, `openai/gpt-4o`, `anthropic/claude-sonnet-4-20250514`, `ollama/llama3.1`). LiteLLM telemetry disabled by default.
+- **Legacy mode** (`projects/backend/main.py`): FastAPI + Vertex AI Gemini. Requires GCP project/location env vars.
+- **Shared library** (`libs/teacher_ai_core/`): `config.resolve_bind`, `session_manager.SessionManager`, `settings.Settings`. No FastAPI, no LiteLLM — that is what makes it a lib rather than part of the backend.
+- Frontend (`projects/frontend/`): `FlowBoard` component manages ReactFlow graph + d3-force layout + WebSocket client + conversation history sidebar. Custom node type `mathNode` renders KaTeX via `react-markdown` + `remark-math` + `rehype-katex`.
 - Node types: `Given`, `Objective`, `Principle`, `Derivation`, `Self-Correction`, `Alternative`, `Final Answer`.
 - Probe feature: clicking `?` on a node sends `{"type":"probe","parent_id":"...","content":"..."}` to get an alternative explanation.

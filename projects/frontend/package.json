@@ -1,5 +1,5 @@
 {
-  "name": "whiteboard-dashboard",
+  "name": "teacher-ai-frontend",
   "private": true,
   "engines": {
     "node": ">=22.12.0"
@@ -50,5 +50,6 @@
     "typescript-eslint": "^8.65.0",
     "vite": "^8.0.1",
     "vitest": "^4.1.10"
-  }
+  },
+  "description": "Nodal graph whiteboard UI (React 19 + Vite + ReactFlow + d3-force)"
 }

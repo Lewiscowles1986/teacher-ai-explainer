@@ -25,8 +25,8 @@ def main():
     if args.mode == "standalone":
         import uvicorn
 
-        from teacher_ai.config import resolve_bind
         from teacher_ai.standalone import app
+        from teacher_ai_core.config import resolve_bind
 
         host, port = resolve_bind()
         uvicorn.run(app, host=host, port=port)
