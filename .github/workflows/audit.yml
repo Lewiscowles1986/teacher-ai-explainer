@@ -30,6 +30,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install pip-audit bandit trufflehog
 
+      # A pin list that cannot resolve against an index is a broken audit, not a passing one.
+      # pip-audit installs these requirements into a throwaway venv, so a dependency missing
+      # from the index makes it error out before it scans anything — and behind
+      # continue-on-error that error reads as a green check. Fail here, unambiguously.
+      - name: Backend pin list is index-resolvable
+        run: pip install --dry-run --quiet -r projects/backend/requirements.txt
+
       - name: pip-audit (backend pin list)
         run: pip-audit -r projects/backend/requirements.txt
         continue-on-error: true
