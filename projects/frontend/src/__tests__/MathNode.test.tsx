@@ -51,6 +51,12 @@ describe('MathNode', () => {
     expect(container.textContent).toContain('5');
   });
 
+  it('renders through KaTeX rather than leaving the LaTeX source visible', () => {
+    const { container } = render(<Wrapper node={mockNode} />);
+    expect(container.querySelector('.katex')).not.toBeNull();
+    expect(container.textContent).not.toContain('$x = 5$');
+  });
+
   it('shows probe button when onProbe is provided', () => {
     render(<Wrapper node={mockNode} />);
     expect(screen.getByTitle('Ask about this step')).toBeInTheDocument();

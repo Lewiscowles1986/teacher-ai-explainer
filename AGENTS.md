@@ -223,6 +223,12 @@ GitHub Actions workflows in `.github/workflows/`, one job per unit:
   Host headers with 403), and `CORS_ORIGINS` extends the backend's allowed origins.
 - **No `.env` files committed.** Backend requires `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_LOCATION` for legacy `projects/backend/main.py`, or `LLM_PROVIDER` + `LLM_API_KEY` for `projects/backend/teacher_ai.py`. The `justfile` sets `dotenv-load := true`, so a local `.env` is picked up automatically.
 - **Tailwind v4** is in the frontend devDeps but has no config and is not imported in CSS — likely unused.
+- **`katex` is pinned by an npm override** (`"overrides": { "katex": "$katex" }` in
+  `projects/frontend/package.json`). Removing it resurrects five low-severity `npm audit`
+  findings: every KaTeX consumer (`rehype-katex@7`, `remark-math@6` via
+  `micromark-extension-math@3`, `react-katex@3`) declares `katex@^0.16` and gets a nested 0.16.x
+  copy without the GHSA-238p-pmpm-9mq7 fix, while the direct dependency is 0.19.x. `$katex`
+  keeps the override in lockstep with that direct pin — bump it there, not twice.
 - **There is no root `pyproject.toml` or `package.json`**, by design. If you find yourself needing
   one, the thing you want is a new unit under `libs/` or `projects/` plus a `justfile` recipe.
 - **The system prompt is resolved from the package file**, not the cwd

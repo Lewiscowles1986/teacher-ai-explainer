@@ -27,3 +27,8 @@ same thing with the environment wiring already applied.
   checked by `tsconfig.json`.
 - The backend WebSocket URL is currently hardcoded in `src/App.tsx`; point it at
   `ws://localhost:8000/ws/reason` for local development.
+- `package.json` overrides `katex` to the direct dependency's version (`"katex": "$katex"`).
+  `rehype-katex`, `remark-math`/`micromark-extension-math` and `react-katex` all ask for
+  `katex@^0.16`, and npm resolves that to a nested 0.16.x copy that predates the fix for
+  GHSA-238p-pmpm-9mq7 (prototype pollution bypassing `trust`). The override hoists them all onto
+  the patched 0.19.x, so `npm audit` stays clean instead of reporting five low-severity findings.
