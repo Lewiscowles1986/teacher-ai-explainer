@@ -130,7 +130,13 @@ never reads as a clean one:
   bandit `HIGH→error, MEDIUM→warning, LOW→notice`; npm `critical/high→error,
   moderate→warning, low/info→notice`; pip-audit advisories are aggregated per package
   (`litellm 1.63.0: 32 known vulnerabilities; upgrade to 1.82.0 or later`) and point at the
-  line of `requirements.txt` holding the pin; truffleHog findings name the ref and path.
+  line of `requirements.txt` holding the pin; truffleHog findings point at the line the
+  secret is on, name the commit, and say whether the credential was ever verified.
+- **A secret is a `warning`, not an `error`.** Under `continue-on-error` neither level fails
+  the build, so an error would only be an error that never fails anything. It is still the
+  loudest non-blocking level, and verified findings sort ahead of unverified ones when the cap
+  forces some to be dropped. truffleHog's cap is 9 rather than 10 for that reason: its summary
+  warning is a tenth warning, and GitHub drops everything past the tenth silently.
 - **The step always exits 0.** Severity is carried by the annotations, so an exit status would
   be a second, contradictory signal: under `continue-on-error` any non-zero exit makes GitHub
   post its own untitled "Process completed with exit code N" failure, which looks identical
@@ -139,8 +145,20 @@ never reads as a clean one:
 - A parser returns `[]` for "read it, found nothing" and `None` for "could not read it". That
   distinction is why an unreadable report warns instead of passing as clean — the reason the
   wrong truffleHog went unnoticed for months.
-- truffleHog's raw JSON is **not** echoed (`echo=False`): it contains the matched credential,
-  and a workflow log on a public repo is public.
+- Each scan declares which exit codes mean **it ran to completion** (all four signal findings
+  with a non-zero code, so `0` alone is not that answer). Empty findings from a scan that
+  exited any other way annotates an error: truffleHog prints an empty report, logs `unable to
+  resolve ref` to stderr and exits 1 when it cannot scan, so "no findings" would otherwise be
+  a green check on a scan of nothing. That is what `--fail` (exit 183 on findings) is for.
+- truffleHog's raw JSON is **not** echoed (`echo=False`): it contains the matched credential
+  in `Raw`, `RawV2` and `SecretParts`, and a workflow log on a public repo is public. The
+  parser reads none of those fields — not even `Redacted`, which some detectors leave intact —
+  and `audit_scan.py` prints its own per-finding line so a local run still shows something.
+- **`--no-verification` is a policy, not a default.** Verification asks each provider's API
+  whether a found credential is live, which sends candidate secrets off the runner and into a
+  third party's logs. It stays off. The annotations therefore describe findings as unverified
+  and say why, rather than implying a live key, and `Verified: true` is still handled for the
+  case where the flag is ever changed deliberately.
 - Annotations are capped below GitHub's 10-errors/10-warnings-per-step limit by aggregating,
   not truncating: npm reports only direct dependencies, because a transitive advisory appears
   once per path that reaches it.
@@ -183,7 +201,10 @@ GitHub Actions workflows in `.github/workflows/`, one job per unit:
   vitest, vite build). Each job caches against its own lock file and runs with
   `working-directory` set to its unit.
 - `audit.yml` — weekly security audit (pip-audit against the backend pin list, npm audit for
-  the frontend, bandit over `libs` and `projects/backend`, truffleHog). The scans are
+  the frontend, bandit over `libs` and `projects/backend`, truffleHog v3 over this checkout's
+  git history). truffleHog is the pinned Go binary (`TRUFFLEHOG_VERSION` in `audit.yml`) from
+  its release install script, **not** the PyPI package of the same name — that one is the v2
+  Python tool, takes a git URL, and has no `--fail`. The scans are
   `continue-on-error: true`, so the job never fails a PR — except the `pip install --dry-run`
   gate that checks the pin list is index-resolvable. That one is fatal on purpose: pip-audit
   installs the file into a throwaway venv, so an unresolvable pin list makes it error out

@@ -6,9 +6,10 @@ no common format, and two have none worth using at all:
 - bandit can emit workflow commands directly (`-f custom --msg-template`), but it has no notion
   of mapping severity onto annotation level and its template cannot emit a comma inside the
   file property, so the mapping lives here instead.
-- truffleHog (the PyPI v2 tool this repo installs) emits one JSON object per *finding*, with the
-  whole commit message, diff and every matched string. There is no per-line location to
-  annotate, so a finding becomes one annotation naming the ref and file.
+- truffleHog v3 emits one JSON object per *finding* on stdout and journals the scan itself as
+  JSON on stderr. The finding carries the file, line and commit under `SourceMetadata`, which
+  is exactly what an annotation needs — and the matched credential under `Raw`/`SecretParts`,
+  which must never be printed.
 - npm audit is a report tree keyed by package, with advisories nested under `via`.
 
 These functions are pure: stdin is a string, output is a list. That keeps every mapping
@@ -44,6 +45,17 @@ NPM_LEVELS = {"critical": "error", "high": "error", "moderate": "warning",
 # cap and the echo carries the detail: 42 advisories for one pinned package is one row saying
 # "upgrade litellm", not 42 rows all pointing at the same line.
 MAX_ANNOTATIONS = 10
+
+# truffleHog keeps its own, smaller cap: every finding is a warning, so a step that also posts
+# the summary warning must stay inside GitHub's 10-warnings-per-step limit or GitHub drops
+# whatever comes after. Nine findings plus one summary is the whole allowance.
+TRUFFLEHOG_MAX_ANNOTATIONS = 9
+
+# A secret in git history is a warning, not an error: `continue-on-error` means neither level
+# fails the build, and an error that never fails anything trains people to ignore errors. It is
+# still the loudest level this repo gives a non-blocking scan, which is right — a committed key
+# is the one finding that cannot be fixed by editing a manifest.
+TRUFFLEHOG_LEVEL = "warning"
 
 
 def _repo_root() -> Path:
@@ -160,11 +172,16 @@ def bandit(stdout: str) -> list[Annotation] | None:
 
 
 def trufflehog(stdout: str) -> list[Annotation] | None:
-    """truffleHog --json (one object per finding, no line numbers) -> one annotation each.
+    """truffleHog v3 `--json` -> one annotation on the line that holds the secret.
 
-    Empty output is a clean scan, not a failure: the tool prints nothing when it finds nothing.
+    v3 prints one JSON object per finding and journals the scan itself on stderr, which is why
+    stdout is empty on a clean run rather than absent of a marker.
+
+    The matched credential is in `Raw`, `RawV2` and `SecretParts`, and none of it is read: a
+    workflow log on a public repo is public, so the message names the detector and the place.
+    `Redacted` is not used either — for several detectors it is the secret unchanged.
     """
-    annotations = []
+    unverified, confirmed = [], []
     for line in (stdout or "").splitlines():
         line = line.strip()
         if not line:
@@ -173,27 +190,120 @@ def trufflehog(stdout: str) -> list[Annotation] | None:
             finding = json.loads(line)
         except json.JSONDecodeError:
             return None
-        # v2 always emits `reason` and `stringsFound`; anything else means the format changed
-        # under us, which is a broken audit rather than a finding.
-        if not isinstance(finding, dict) or "reason" not in finding:
+        if not isinstance(finding, dict):
+            return None
+        source = _source_block(finding)
+        # v3 nests the location under SourceMetadata; v2 (the wrong tool) put `reason` and
+        # `stringsFound` at the top level. No source block means this is not output we can
+        # place, and guessing would turn a broken audit into a confident one.
+        if not source and "DetectorName" not in finding:
             return None
 
-        reason = finding.get("reason") or "secret detected"
-        path = finding.get("path")
-        commit = (finding.get("commitHash") or "")[:12]
-        parts = [reason]
+        path = source.get("file") if isinstance(source.get("file"), str) else None
+        reported = source.get("line")
+        reported = reported if isinstance(reported, int) else None
+        file, line = _anchor(path, reported)
+        commit = source.get("commit")
+        commit = commit[:12] if isinstance(commit, str) else ""
+
+        # The message keeps the line the finding was reported at even when the annotation
+        # cannot use it: "leak.py:900" plus the commit is how someone finds a secret that has
+        # since been deleted, and that is the finding worth acting on.
+        parts = [f"{_detector(finding)} secret", _verification(finding)]
         if path:
-            parts.append(path)
+            parts.append(f"{path}:{reported}" if reported else path)
         if commit:
             parts.append(f"commit {commit}")
-        annotations.append(Annotation(
-            level="error",
-            message=" — ".join(parts),
-            file=_relative(path) if path else None,
-            title="truffleHog",
-        ))
+        guide = _rotation_guide(finding)
+        message = " — ".join(parts)
+        if guide:
+            message += f"; rotate it: {guide}"
 
-    return annotations[:MAX_ANNOTATIONS]
+        annotation = Annotation(
+            level=TRUFFLEHOG_LEVEL,
+            message=message,
+            file=file,
+            line=line,
+            title=f"truffleHog ({_detector(finding)})",
+        )
+        (confirmed if finding.get("Verified") is True else unverified).append(annotation)
+
+    # A confirmed live credential outranks a pattern match, so it is the one that keeps its
+    # annotation when there are more findings than GitHub will render.
+    ranked = [*confirmed, *unverified]
+    if len(ranked) > TRUFFLEHOG_MAX_ANNOTATIONS:
+        remaining = len(ranked) - TRUFFLEHOG_MAX_ANNOTATIONS
+        ranked = ranked[:TRUFFLEHOG_MAX_ANNOTATIONS] + [Annotation(
+            level="warning",
+            message=f"{remaining} more finding(s), listed in full above — each one needs the "
+                    f"same treatment as the annotated ones, it is only GitHub's per-step "
+                    f"annotation limit that hides them",
+            title="truffleHog",
+        )]
+    return ranked
+
+
+def _source_block(finding: dict) -> dict:
+    """The one source-specific block v3 nests the location in: Git, Filesystem, S3, ..."""
+    metadata = finding.get("SourceMetadata")
+    data = metadata.get("Data") if isinstance(metadata, dict) else None
+    if not isinstance(data, dict):
+        return {}
+    for block in data.values():
+        if isinstance(block, dict):
+            return block
+    return {}
+
+
+def _detector(finding: dict) -> str:
+    """The detector that matched, e.g. AWS or PrivateKey; the numeric id if that is all."""
+    name = finding.get("DetectorName")
+    if isinstance(name, str) and name:
+        return name
+    identifier = finding.get("DetectorType")
+    return f"detector {identifier}" if isinstance(identifier, int) else "unknown"
+
+
+def _verification(finding: dict) -> str:
+    """Say whether anyone confirmed the credential, so the message cannot overstate it.
+
+    This repo runs with verification off — a candidate secret must not leave the runner — so
+    every finding is pattern-matched. Stating that is the difference between "there is a live
+    key in the repo" and "this text looks like a key".
+    """
+    if finding.get("Verified") is True:
+        return "verified live by the provider"
+    error = finding.get("VerificationError")
+    if isinstance(error, str) and error:
+        return "unverified (verification failed)"
+    return "unverified (verification is disabled, so the provider was never asked)"
+
+
+def _rotation_guide(finding: dict) -> str:
+    """truffleHog knows how to rotate each credential type; that is the actual next step."""
+    extra = finding.get("ExtraData")
+    guide = extra.get("rotation_guide") if isinstance(extra, dict) else None
+    return guide if isinstance(guide, str) and guide.startswith("http") else ""
+
+
+def _anchor(path: str | None, line: int | None) -> tuple[str | None, int | None]:
+    """Anchor to a file and line only where that line exists in the checkout.
+
+    A history scan reports where the secret was, which is not necessarily where that file is
+    now: the line may have moved or the file may be gone. An annotation pointing at unrelated
+    code is worse than a message that only names the commit, and GitHub drops one that points
+    past the end of a file.
+    """
+    if not path:
+        return None, None
+    resolved = Path(path) if Path(path).is_absolute() else Path.cwd() / path
+    try:
+        total = len(resolved.read_text(encoding="utf-8", errors="replace").splitlines())
+    except OSError:
+        return None, None
+    if line is None or not 1 <= line <= total:
+        return _relative(path), None
+    return _relative(path), line
 
 
 def npm_audit(stdout: str,

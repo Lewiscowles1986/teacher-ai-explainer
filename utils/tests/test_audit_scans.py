@@ -84,13 +84,35 @@ def test_bandit_handles_an_empty_report():
     assert audit_scans.bandit(_bandit_report()) == []
 
 
-def _trufflehog_finding(**overrides):
+def _trufflehog_finding(file="libs/core/leak.py", line=3,
+                        commit="d99e82dc763e0aaaa489930dfa3a2f20585cd0ec", **overrides):
+    """One finding as truffleHog v3.101.0 prints it, with the secret fields kept realistic.
+
+    The `Raw`/`RawV2`/`SecretParts` values are what must never reach an annotation, so they are
+    present in every fixture rather than only in the test that checks for them.
+    """
     finding = {
-        "branch": "origin/main",
-        "commitHash": "d99e82dc763e0aaaa489930dfa3a2f20585cd0ec",
-        "path": "libs/teacher_ai_core/uv.lock",
-        "reason": "High Entropy",
-        "stringsFound": ["6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4"],
+        "SourceMetadata": {"Data": {"Git": {
+            "commit": commit,
+            "file": file,
+            "email": "t <a@b>",
+            "repository": "file:///home/runner/work/teacher-ai-explainer",
+            "timestamp": "2026-12-31 07:40:46 +0000",
+            "line": line,
+        }}},
+        "SourceID": 1,
+        "SourceType": 16,
+        "SourceName": "trufflehog - git",
+        "DetectorType": 2,
+        "DetectorName": "AWS",
+        "DecoderName": "PLAIN",
+        "Verified": False,
+        "Raw": "AKIAIOSFODNN7EXAMPLQ",
+        "RawV2": "AKIAIOSFODNN7EXAMPLQ:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "Redacted": "AKIAIOSFODNN7EXAMPLQ",
+        "ExtraData": {"resource_type": "Access key"},
+        "StructuredData": None,
+        "SecretParts": {"access_key_id": "AKIAIOSFODNN7EXAMPLQ"},
     }
     finding.update(overrides)
     return json.dumps(finding)
@@ -98,35 +120,144 @@ def _trufflehog_finding(**overrides):
 
 def test_trufflehog_parses_one_json_object_per_line():
     stdout = "\n".join([
-        _trufflehog_finding(path="a.py"),
-        _trufflehog_finding(path="b.py", commitHash="abc1234567890"),
+        _trufflehog_finding(file="a.py"),
+        _trufflehog_finding(file="b.py", commit="abc1234567890"),
     ])
 
     annotations = audit_scans.trufflehog(stdout)
 
     assert len(annotations) == 2
-    assert [a.level for a in annotations] == ["error", "error"]
-    assert annotations[0].file == "a.py"
+    assert [a.level for a in annotations] == ["warning", "warning"]
 
 
-def test_trufflehog_names_the_ref_so_a_finding_is_locatable():
-    [annotation] = audit_scans.trufflehog(_trufflehog_finding())
+def test_trufflehog_annotates_the_line_the_secret_is_on(tmp_path, monkeypatch):
+    """v3 carries a line number; an annotation without one lands on unrelated code."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "leak.py").write_text("one\ntwo\nAWS_KEY = 'x'\nfour\n")
+
+    [annotation] = audit_scans.trufflehog(_trufflehog_finding(file="leak.py", line=3))
+
+    assert annotation.file == "leak.py"
+    assert annotation.line == 3
+
+
+def test_trufflehog_names_the_commit_so_a_deleted_secret_is_locatable(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "leak.py").write_text("one\ntwo\nkey\nfour\n")
+    [annotation] = audit_scans.trufflehog(_trufflehog_finding(file="leak.py", line=3))
 
     assert "commit d99e82dc763e" in annotation.message
-    assert "libs/teacher_ai_core/uv.lock" in annotation.message
+    assert "leak.py:3" in annotation.message
 
 
 def test_trufflehog_never_leaks_the_matched_string():
     """The step log is public on a public repo; the secret itself must not be echoed."""
+    finding = _trufflehog_finding()
+    [annotation] = audit_scans.trufflehog(finding)
+
+    rendered = f"{annotation.title} {annotation.message}"
+    for secret in ("AKIAIOSFODNN7EXAMPLQ", "wJalrXUtnFEMI", "EXAMPLEKEY"):
+        assert secret not in rendered
+
+
+def test_trufflehog_says_the_credential_was_never_verified():
+    """Verification is off so nothing leaves the runner; the message must not imply a live key."""
     [annotation] = audit_scans.trufflehog(_trufflehog_finding())
 
-    assert "6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4" not in annotation.message
+    assert "unverified" in annotation.message
+    assert "provider was never asked" in annotation.message
+
+
+def test_trufflehog_distinguishes_a_verified_finding():
+    [annotation] = audit_scans.trufflehog(_trufflehog_finding(Verified=True))
+
+    assert "verified live" in annotation.message
+
+
+def test_trufflehog_points_at_how_to_rotate_the_credential():
+    finding = _trufflehog_finding(ExtraData={
+        "rotation_guide": "https://howtorotate.com/docs/tutorials/aws/"})
+    [annotation] = audit_scans.trufflehog(finding)
+
+    assert "https://howtorotate.com/docs/tutorials/aws/" in annotation.message
+
+
+def test_trufflehog_anchors_a_history_finding_to_the_commit_not_a_stale_line(tmp_path,
+                                                                        monkeypatch):
+    """The file may have shrunk or gone since; an annotation past EOF is dropped by GitHub."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "leak.py").write_text("shorter\n")
+
+    [annotation] = audit_scans.trufflehog(_trufflehog_finding(file="leak.py", line=900))
+
+    assert annotation.file == "leak.py"
+    assert annotation.line is None
+    assert "commit d99e82dc763e" in annotation.message
+    assert "leak.py" in annotation.message
+
+
+def test_trufflehog_survives_a_deleted_file(tmp_path, monkeypatch):
+    """The committing repo is not the checkout: a secret can be gone from disk and live in
+    history, which is precisely the case worth reporting."""
+    monkeypatch.chdir(tmp_path)
+
+    [annotation] = audit_scans.trufflehog(_trufflehog_finding(file="gone.py", line=1))
+
+    assert annotation.file is None
+    assert annotation.line is None
+    assert "gone.py:1" in annotation.message
+
+
+def test_trufflehog_reads_a_filesystem_source_too(tmp_path, monkeypatch):
+    """The Git block is not the only shape: `filesystem` nests the same keys under Filesystem."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "x.py").write_text("one\ntwo\nthree\n")
+    finding = json.loads(_trufflehog_finding())
+    finding["SourceMetadata"] = {"Data": {"Filesystem": {"file": "x.py", "line": 2}}}
+
+    [annotation] = audit_scans.trufflehog(json.dumps(finding))
+
+    assert annotation.file == "x.py"
+    assert annotation.line == 2
+    assert "commit" not in annotation.message
+
+
+def test_trufflehog_caps_annotations_and_states_the_remainder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "leak.py").write_text("\n" * 40)
+    findings = [_trufflehog_finding(file="leak.py", line=line) for line in range(1, 26)]
+
+    annotations = audit_scans.trufflehog("\n".join(findings))
+
+    # One summary warning plus N findings must fit GitHub's 10-warnings-per-step limit.
+    assert len(annotations) == audit_scans.TRUFFLEHOG_MAX_ANNOTATIONS + 1
+    assert "16 more finding(s)" in annotations[-1].message
+    # The step log has every finding; the cap is GitHub's, not the parser's.
+    assert "listed in full above" in annotations[-1].message
+
+
+def test_trufflehog_keeps_verified_findings_when_it_has_to_drop_some(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "leak.py").write_text("\n" * 40)
+    findings = [_trufflehog_finding(file="leak.py", line=line) for line in range(1, 12)]
+    findings.append(_trufflehog_finding(file="leak.py", line=12, Verified=True))
+
+    annotations = audit_scans.trufflehog("\n".join(findings))
+
+    assert "verified live" in annotations[0].message
 
 
 def test_trufflehog_treats_a_broken_line_as_a_broken_report():
     """Better to say the audit is unreadable than to report only the parses that worked."""
     stdout = _trufflehog_finding() + "\nnot json\n"
     assert audit_scans.trufflehog(stdout) is None
+
+
+def test_trufflehog_rejects_v2_output():
+    """The v2 tool's shape has no location; reading it as v3 would report a finding we cannot
+    place, which is how the wrong binary went unnoticed for months."""
+    v2 = json.dumps({"path": "x.py", "reason": "High Entropy", "stringsFound": ["abc"]})
+    assert audit_scans.trufflehog(v2) is None
 
 
 def _npm_report(*entries):
@@ -193,7 +324,7 @@ def test_tool_can_suppress_raw_output(capsys, monkeypatch):
 
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     rc = annotate.tool(
-        ["printf", '%s\n', '{"path":"x","reason":"AWS Key","stringsFound":["SECRET"]}'],
+        ["printf", '%s\n', _trufflehog_finding()],
         title="trufflehog",
         parse=audit_scans.trufflehog,
         echo=False,
@@ -201,8 +332,8 @@ def test_tool_can_suppress_raw_output(capsys, monkeypatch):
 
     captured = capsys.readouterr()
     assert rc == 0
-    assert "SECRET" not in captured.out
-    assert "AWS Key" in captured.out
+    assert "AKIAIOSFODNN7EXAMPLQ" not in captured.out
+    assert "::warning title=truffleHog (AWS)" in captured.out
 
 
 def test_tool_echoes_by_default(capsys, monkeypatch):
@@ -340,3 +471,74 @@ def test_npm_points_at_the_lockfile_entry_for_the_package():
         __import__("pathlib").Path(__file__).resolve().parent.parent.parent / lockfile
     ).read_text().splitlines()
     assert '"node_modules/vite"' in lines[annotation.line - 1]
+
+
+def _stub_scan(monkeypatch, *, stdout="", exit_code=0, clean_exit=(0, 183), echo=False):
+    """Register a scan whose tool is a shell one-liner, so the runner is testable without
+    the real binary and without depending on what a real scanner would find today."""
+    import audit_scan
+
+    script = f"import sys; sys.stdout.write({stdout!r}); sys.exit({exit_code})"
+    monkeypatch.setitem(
+        audit_scan.TOOLS, "stub",
+        audit_scan.Scan(audit_scans.trufflehog, ("python3",), frozenset(clean_exit),
+                        echo=echo))
+    return ["stub", "--", "python3", "-c", script]
+
+
+def _run(monkeypatch, capsys, argv, *, github="true"):
+    import audit_scan
+
+    monkeypatch.setenv("GITHUB_ACTIONS", github)
+    rc = audit_scan.main(argv)
+    return rc, capsys.readouterr().out
+
+
+def test_a_scan_that_did_not_complete_is_not_a_clean_scan(monkeypatch, capsys):
+    """truffleHog prints an empty report, logs "unable to resolve ref" to stderr and exits 1
+    when it cannot scan. "No findings" would make that a green check on a scan of nothing."""
+    argv = _stub_scan(monkeypatch, stdout="", exit_code=1)
+
+    rc, out = _run(monkeypatch, capsys, argv)
+
+    assert rc == 0
+    assert "did not complete" in out
+    assert "no findings does not mean no findings" in out
+
+
+def test_a_completed_scan_with_no_findings_is_a_pass(monkeypatch, capsys):
+    argv = _stub_scan(monkeypatch, stdout="", exit_code=0)
+
+    rc, out = _run(monkeypatch, capsys, argv)
+
+    assert rc == 0
+    assert "no findings" in out
+
+
+def test_trufflehog_exit_183_counts_as_a_completed_scan(monkeypatch, capsys, tmp_path):
+    """`--fail` exits 183 once it has reported a finding; the scan itself finished."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "leak.py").write_text("one\ntwo\nkey\n")
+    argv = _stub_scan(monkeypatch, stdout=_trufflehog_finding(file="leak.py", line=3) + "\n",
+                      exit_code=183)
+
+    rc, out = _run(monkeypatch, capsys, argv)
+
+    assert rc == 0
+    assert "did not complete" not in out
+    assert "leak.py" in out
+
+
+def test_suppressed_output_still_prints_readable_findings(monkeypatch, capsys, tmp_path):
+    """echo=False keeps the credential out of the log, so a local run (no annotations) would
+    otherwise show nothing at all."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "leak.py").write_text("one\ntwo\nkey\n")
+    argv = _stub_scan(monkeypatch, stdout=_trufflehog_finding(file="leak.py", line=3) + "\n")
+
+    rc, out = _run(monkeypatch, capsys, argv, github="false")
+
+    assert rc == 0
+    assert "AKIAIOSFODNN7EXAMPLQ" not in out
+    assert "truffleHog (AWS)" in out
+    assert "leak.py:3" in out

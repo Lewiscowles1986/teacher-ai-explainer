@@ -29,7 +29,20 @@ jobs:
       - name: Install Python audit tools
         run: |
           python -m pip install --upgrade pip
-          pip install pip-audit bandit trufflehog
+          pip install pip-audit bandit
+
+      # truffleHog is a Go binary, not the PyPI package of the same name: that one is the v2
+      # Python tool, which takes a git URL, has no --fail, and cannot say where a secret was.
+      # The version is pinned rather than latest so a release cannot change what an audit
+      # reports and the install is a fixed, reviewable thing.
+      - name: Install truffleHog v3
+        env:
+          TRUFFLEHOG_VERSION: v3.101.0
+        run: |
+          curl -sSfL \
+            "https://raw.githubusercontent.com/trufflesecurity/trufflehog/${TRUFFLEHOG_VERSION}/scripts/install.sh" \
+            | sh -s -- -b "$HOME/.local/bin" "$TRUFFLEHOG_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # A pin list that cannot resolve against an index is a broken audit, not a passing one.
       # pip-audit installs these requirements into a throwaway venv, so a dependency missing
@@ -68,23 +81,25 @@ jobs:
             -r libs projects/backend -x "*/tests/*,/.venv" -f json
         continue-on-error: true
 
-      # The PyPI `trufflehog` is the v2 Python tool, not the v3 Go binary: it takes a git URL,
-      # not a filesystem, and has no --fail. The old `trufflehog filesystem . --fail` failed
-      # with "unrecognized arguments" on every run and the warning was the only sign.
+      # truffleHog v3 scans this checkout's git history, not the public URL: the runner has
+      # already fetched it, the history is the same, and a fork's pull request can be scanned
+      # before anything is pushed anywhere.
       #
-      # --entropy False matters more than it looks: entropy mode reports every sha256 in
-      # uv.lock and package-lock.json, which was 21 findings of pure noise from this repo.
-      # --regex keeps the high-signal pattern checks. Scanning the public URL rather than the
-      # checkout also covers history, and is passed the ref being built when there is one.
+      # --no-verification is deliberate and not a default to be tidied away. Verification
+      # calls each provider's API to confirm a credential is live, which means candidate
+      # secrets leave the runner and get logged by a third party. A finding here is therefore
+      # pattern-matched, and the parser says so in the annotation rather than implying the key
+      # was confirmed.
       #
-      # TODO: replace with the v3 Go binary, which scans a filesystem and verifies live
-      # credentials. That is a dependency change, tracked separately from this annotation work.
+      # --fail exits 183 once a finding is reported instead of 0. That is what lets the wrapper
+      # tell "no secrets in this repo" apart from "the scan resolved no refs and found nothing
+      # to look at" — truffleHog prints an empty report and logs the error to stderr for both,
+      # and the stderr only exists in the step log after the run. 183 is listed as a completed
+      # scan for this tool; any other non-zero code now annotates an error.
       - name: truffleHog (Secrets)
         if: always()
-        env:
-          REF: ${{ github.head_ref || github.ref_name }}
         run: |
           python utils/audit_scan.py trufflehog -- \
-            --json --entropy False --regex --max_depth 50 \
-              --branch "$REF" "${{ github.server_url }}/${{ github.repository }}.git"
+            git --json --no-verification --fail --fail-on-scan-errors \
+              "file://$GITHUB_WORKSPACE"
         continue-on-error: true

@@ -1,8 +1,8 @@
 """Run one audit scan and annotate its findings.
 
-    python utils/audit_scan.py bandit -- bandit -r libs projects/backend -f json
-    python utils/audit_scan.py npm -- npm audit --json
-    python utils/audit_scan.py trufflehog -- trufflehog --json https://github.com/o/r.git
+    python utils/audit_scan.py bandit -- -r libs projects/backend -f json
+    python utils/audit_scan.py npm -- audit --json
+    python utils/audit_scan.py trufflehog -- git --json file://$PWD
 
 The scan is chosen by name because the name selects the parser; everything after `--` is passed
 to the tool untouched, so this wrapper never needs to know a tool's own flags.
@@ -17,22 +17,58 @@ scanner is broken". A scanner that could not run is called out by a warning anno
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import annotate
 import audit_scans
 
-# Each entry supplies the parser and, when the tool is implied rather than spelled out, the
-# command prefix. `audit_scan.py pip-audit -- -r requirements.txt` is the same as
-# `audit_scan.py pip-audit -- pip-audit -r requirements.txt`, so the workflow does not have to
-# repeat a binary name the scan name already determines.
+
+@dataclass(frozen=True)
+class Scan:
+    """How to run and read one scanner.
+
+    `command` is the binary when the scan name already implies it, so the workflow does not
+    repeat a name the scan name determines. `clean_exit` is the set of exit codes that mean
+    "the scan ran to completion" — every scanner signals findings with a non-zero code, so
+    without it a scan that died would be indistinguishable from one that found nothing.
+    """
+
+    parse: Callable[[str], list | None]
+    command: tuple[str, ...]
+    clean_exit: frozenset[int]
+    # False for a scanner whose raw output contains what it found: a workflow log on a public
+    # repo is public, and echoing a matched credential is how an audit becomes the leak it was
+    # meant to catch. The findings are still printed, in a form that names the place not the
+    # secret.
+    echo: bool = True
+
+
 TOOLS = {
-    "bandit": (audit_scans.bandit, ("bandit",), True),
-    "npm": (audit_scans.npm_audit, ("npm",), True),
-    "pip-audit": (audit_scans.pip_audit, ("pip-audit",), True),
-    "trufflehog": (audit_scans.trufflehog, ("trufflehog",), False),
+    "bandit": Scan(audit_scans.bandit, ("bandit",), frozenset({0, 1})),
+    "npm": Scan(audit_scans.npm_audit, ("npm",), frozenset({0, 1})),
+    "pip-audit": Scan(audit_scans.pip_audit, ("pip-audit",), frozenset({0, 1})),
+    # 183 is truffleHog's `--fail`: findings were reported and the scan still completed.
+    "trufflehog": Scan(audit_scans.trufflehog, ("trufflehog",), frozenset({0, 183}),
+                       echo=False),
 }
 
+
+def _print_findings(findings: list) -> None:
+    """A readable line per finding, for the scanners whose own output is not readable.
+
+    Bandit, npm and pip-audit emit JSON that a person can skim. truffleHog's is one long line
+    per finding full of keys nobody reads, and it is suppressed outright to keep the credential
+    out of the log — so without this a local run, where annotations are off, would print
+    nothing at all.
+    """
+    for finding in findings:
+        where = finding.file or ""
+        if where and finding.line:
+            where = f"{where}:{finding.line}"
+        print(f"  [{finding.level}] {finding.title or ''}: {finding.message}"
+              + (f" ({where})" if where else ""))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,23 +81,28 @@ def main(argv: list[str] | None = None) -> int:
     name = args.pop(0)
     if args and args[0] == "--":
         args.pop(0)
-    parser, default_command, echo = TOOLS[name]
+    scan = TOOLS[name]
     # `-- -r requirements.txt` and `-- pip-audit -r requirements.txt` must mean the same thing:
     # the scan name already determines the binary, so the caller need not repeat it.
-    if default_command and (not args or Path(args[0]).name != default_command[0]):
-        args = [*default_command, *args]
+    if scan.command and (not args or Path(args[0]).name != scan.command[0]):
+        args = [*scan.command, *args]
     if not args:
         print("audit_scan.py: no command given after --", file=sys.stderr)
         return 2
     outcome = {}
 
     def parse(stdout: str):
-        outcome["findings"] = parser(stdout)
-        return outcome["findings"] or []
+        # Printed here rather than after the scan so the readable lines land before the
+        # annotations that follow them: `annotate.tool` emits the returned ones next.
+        findings = scan.parse(stdout)
+        outcome["findings"] = findings
+        if not scan.echo and findings:
+            _print_findings(findings)
+        return findings or []
 
     # A missing binary is surfaced by annotate.tool as an error annotation plus exit 127;
     # that is a misconfigured workflow, not a scan result, so it still fails the invocation.
-    status = annotate.tool(args, title=name, parse=parse, echo=echo)
+    status = annotate.tool(args, title=name, parse=parse, echo=scan.echo)
     if status == 127:
         return 127
     findings = outcome.get("findings")
@@ -72,6 +113,12 @@ def main(argv: list[str] | None = None) -> int:
         # not pass for a clean one — this is exactly how the wrong trufflehog went unnoticed.
         annotate.warning(f"{name}: could not parse the report (exit {status}); "
                          "the scan may not have run", title=name)
+    elif not findings and status not in scan.clean_exit:
+        # No findings from a scan that did not finish is not a clean repo. truffleHog reports
+        # "0 secrets" and an empty stdout when it cannot resolve the ref it was given, so the
+        # exit code is the only thing separating a clean scan from a scan of nothing.
+        annotate.error(f"{name}: the scan did not complete (exit {status}); "
+                       "no findings does not mean no findings", title=name)
     elif not findings:
         annotate.notice(f"{name}: no findings", title=name)
     return 0
