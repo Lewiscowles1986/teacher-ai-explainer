@@ -31,3 +31,7 @@ def test_cloud_run_without_port_uses_be_port():
 
 def test_be_host_overrides_bind_address():
     assert resolve_bind({"BE_HOST": "127.0.0.1"}) == ("127.0.0.1", 8000)
+
+
+def test_empty_be_host_falls_back_to_default():
+    assert resolve_bind({"BE_HOST": ""}) == ("0.0.0.0", 8000)
