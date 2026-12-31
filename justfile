@@ -38,7 +38,7 @@ dev: dev-backend dev-frontend
 dev-backend:
     uv run python teacher_ai.py
 
-# Frontend only on :5173 (HOST/PORT come from .env, see .env.example)
+# Frontend only on :5173 (FE_HOST/FE_PORT come from .env; Vite never reads PORT)
 dev-frontend:
     cd {{frontend_dir}} && npm run dev
 

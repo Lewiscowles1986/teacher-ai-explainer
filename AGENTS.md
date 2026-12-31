@@ -82,6 +82,24 @@ GitHub Actions workflows in `.github/workflows/`:
   CI still uses `pip-audit`; `just audit` runs it against `requirements.txt`, so only the
   explicit top-level pins are scanned (use `uv audit` manually for the full resolved tree).
 
+## Working in increments
+
+A PR's size is judged by its **reviewable** diff, not its commit count. Lockfiles and generated
+files do not count toward what a reviewer must read.
+
+- **One theme, one branch.** If the PR title needs "and" twice, split it.
+- **Split on the dependency edge, not the commit log.** `uv` → devcontainer is a real dependency
+  (`setup.sh` runs `just install` → `uv sync`), so stack those. Configurable binds depends on
+  neither — it should not wait behind 1500 lines of `uv.lock`.
+- **Verification is the increment boundary.** Run `just test` before every push. A local green
+  run beats finding a bad action tag from a red ✗.
+- **Never force-push a red commit away.** Add a `fix:` commit instead; the record of which
+  change was not self-verifying is worth more than a clean log.
+- **Write each theme's docs in that theme's commit.** A "Getting started" section written last
+  will mix every theme.
+- **State the generated fraction in the PR body**, e.g. "+1466 is `uv.lock`; 542 lines are
+  reviewable."
+
 ## Architecture
 
 - **Dual-mode entrypoint:** `teacher_ai.py --mode standalone|mcp` (default: standalone).

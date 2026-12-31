@@ -61,7 +61,7 @@ The two servers use separate prefixes so changing one never affects the other:
 | `BE_PORT` | `8000` | Backend port. On Cloud Run, `PORT` takes precedence (the platform assigns it) |
 | `BE_HOST` | `0.0.0.0` | Backend bind address |
 | `FE_PORT` | `5173` | Vite dev server port. Vite never reads `PORT` |
-| `FE_HOST` | `localhost` | Vite bind address (the dev container sets `0.0.0.0`) |
+| `FE_HOST` | `localhost` | Vite bind address. Unset means `localhost`; `.env.example` ships `127.0.0.1`. The dev container sets `0.0.0.0` |
 | `FE_ALLOWED_HOSTS` | unset | Extra Host headers Vite accepts, for custom DNS names |
 | `CORS_ORIGINS` | unset | Extra origins the backend accepts, for custom ports or domains |
 
