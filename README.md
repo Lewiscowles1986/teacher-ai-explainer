@@ -10,6 +10,70 @@ A **nodal graph interface** for STEM tutoring powered by Google Gemini. Instead 
 4. The student sees the reasoning unfold in real-time on an interactive whiteboard
 5. Each node is clickable — zoom in, see the LaTeX math, understand the step
 
+## Getting started
+
+### Option A — Dev Container (recommended, any OS)
+
+Install [Docker](https://docs.docker.com/get-docker/) and either VS Code with the
+[Dev Containers extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers)
+or the [devcontainer CLI](https://github.com/devcontainers/cli). Then:
+
+```sh
+devcontainer up --workspace-folder .   # build, or use "Reopen in Container" in VS Code
+```
+
+The container ships Python 3.11, Node 22, `uv`, and `just`, and runs `just install`
+so dependencies are ready on first boot. Ports 8000 and 5173 are forwarded.
+
+### Option B — Local toolchain
+
+Requires [uv](https://docs.astral.sh/uv/getting-started/installation/),
+[Node 22+](https://nodejs.org/), and [just](https://github.com/casey/just#installation).
+
+```sh
+just install   # uv sync + npm ci
+just           # list all recipes
+```
+
+### Everyday commands
+
+```sh
+just dev             # backend (:8000) + frontend (:5173) together
+just dev-backend     # backend only — python teacher_ai.py
+just dev-frontend    # frontend only — vite --host
+just test            # everything CI runs: backend lint+tests, frontend lint+typecheck+tests
+just audit           # pip-audit + bandit
+just lock            # regenerate uv.lock and requirements.txt after editing pyproject.toml
+```
+
+Python dependencies live in [pyproject.toml](pyproject.toml) and are pinned in `uv.lock`.
+`requirements.txt` mirrors the four explicit top-level pins in `pyproject.toml` — do not edit it
+by hand; run `just lock` to refresh it. `uv.lock` remains the full resolved lock.
+
+Set `LLM_PROVIDER` / `LLM_API_KEY` (see `.env.example`) before starting the backend.
+
+### Ports and hostnames
+
+The two servers use separate prefixes so changing one never affects the other:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `BE_PORT` | `8000` | Backend port. On Cloud Run, `PORT` takes precedence (the platform assigns it) |
+| `BE_HOST` | `0.0.0.0` | Backend bind address |
+| `FE_PORT` | `5173` | Vite dev server port. Vite never reads `PORT` |
+| `FE_HOST` | `localhost` | Vite bind address (the dev container sets `0.0.0.0`) |
+| `FE_ALLOWED_HOSTS` | unset | Extra Host headers Vite accepts, for custom DNS names |
+| `CORS_ORIGINS` | unset | Extra origins the backend accepts, for custom ports or domains |
+
+Defaults work for both local dev and the dev container. See `.env.example` for details.
+
+Resolution order, so the precedence is predictable:
+
+- **Backend:** on Cloud Run (`K_SERVICE` set) → `PORT`, then `BE_PORT`, then `8000`.
+  Locally → `BE_PORT`, then `PORT`, then `8000`. Empty values are skipped, never parsed.
+- **Frontend:** `FE_PORT`, then `5173`. `PORT` is ignored so the backend's Cloud Run
+  variable can never move Vite.
+
 ## Stack
 
 | Layer | Technology |
