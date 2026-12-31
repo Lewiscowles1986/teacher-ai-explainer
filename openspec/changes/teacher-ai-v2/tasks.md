@@ -6,7 +6,7 @@
 
 ## 2. TypeScript Migration
 
-- [x] 2.1 Add `tsconfig.json` to `whiteboard-dashboard/`
+- [x] 2.1 Add `tsconfig.json` to `projects/frontend/`
 - [x] 2.2 Add missing runtime deps to `package.json`: `react-markdown`, `remark-math`, `rehype-katex`
 - [x] 2.3 Add dev deps: `typescript`, `@types/d3-force`
 - [x] 2.4 Create `src/types.ts` with `NodeType`, `NodeData`, `ProbeMessage`, `ReasoningNode` interfaces

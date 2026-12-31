@@ -1,6 +1,6 @@
-"""Tests for environment-driven bind/port resolution."""
+"""Tests for environment-driven bind/port resolution (teacher_ai_core.config)."""
 
-from teacher_ai.config import resolve_bind
+from teacher_ai_core.config import resolve_bind
 
 
 def test_local_defaults():

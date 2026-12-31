@@ -10,6 +10,24 @@ A **nodal graph interface** for STEM tutoring powered by Google Gemini. Instead 
 4. The student sees the reasoning unfold in real-time on an interactive whiteboard
 5. Each node is clickable — zoom in, see the LaTeX math, understand the step
 
+## Repository layout
+
+The repo is split into three shelves so each stack can be worked on, built, and released
+independently. Every unit owns its manifest, its lock file, and its environment.
+
+```
+libs/teacher_ai_core/   reusable Python: bind resolution, session store, settings
+projects/backend/       FastAPI + WebSocket server (Python; depends on libs/teacher_ai_core)
+projects/frontend/      React + Vite whiteboard UI (Node)
+utils/                  repo maintenance: layout checks, lockfile sync
+```
+
+The rule that keeps it deterministic: **`libs/` never depends on `projects/`**, every unit sits
+exactly one level below its shelf with a committed lock file, and nothing but the shelves (plus
+a short allow-list of dotfiles) lives at the repo root. `just check` enforces it, and the
+`Layout` CI job fails a PR that drifts. See [AGENTS.md](AGENTS.md) for what belongs where and
+why.
+
 ## Getting started
 
 ### Option A — Dev Container (recommended, any OS)
@@ -31,7 +49,7 @@ Requires [uv](https://docs.astral.sh/uv/getting-started/installation/),
 [Node 22+](https://nodejs.org/), and [just](https://github.com/casey/just#installation).
 
 ```sh
-just install   # uv sync + npm ci
+just install   # syncs every unit from its own lock file
 just           # list all recipes
 ```
 
@@ -40,15 +58,21 @@ just           # list all recipes
 ```sh
 just dev             # backend (:8000) + frontend (:5173) together
 just dev-backend     # backend only — python teacher_ai.py
-just dev-frontend    # frontend only — vite --host
-just test            # everything CI runs: backend lint+tests, frontend lint+typecheck+tests
+just dev-frontend    # frontend only — vite
+just test            # everything CI runs: layout, lint, every unit's tests, frontend build
+just check           # only the repo structure rules
 just audit           # pip-audit + bandit
-just lock            # regenerate uv.lock and requirements.txt after editing pyproject.toml
+just lock            # re-lock every Python unit and refresh requirements.txt
 ```
 
-Python dependencies live in [pyproject.toml](pyproject.toml) and are pinned in `uv.lock`.
-`requirements.txt` mirrors the four explicit top-level pins in `pyproject.toml` — do not edit it
-by hand; run `just lock` to refresh it. `uv.lock` remains the full resolved lock.
+Dependencies are declared per unit: [libs/teacher_ai_core/pyproject.toml](libs/teacher_ai_core/pyproject.toml)
+(none), [projects/backend/pyproject.toml](projects/backend/pyproject.toml),
+[projects/frontend/package.json](projects/frontend/package.json), and
+[utils/pyproject.toml](utils/pyproject.toml) (tooling only). Each Python unit has its own
+`uv.lock` and `.venv`; the backend consumes the lib by path, so no publishing step is involved.
+`projects/backend/requirements.txt` mirrors that unit's explicit top-level pins — do not edit it
+by hand; run `just lock` to refresh it. Linting rules for all Python units live in one place,
+[ruff.toml](ruff.toml).
 
 Set `LLM_PROVIDER` / `LLM_API_KEY` (see `.env.example`) before starting the backend.
 
@@ -78,7 +102,7 @@ Resolution order, so the precedence is predictable:
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | FastAPI + WebSocket + Google Gemini (Vertex AI) |
+| Backend | FastAPI + WebSocket + LiteLLM (any provider) or Google Gemini (Vertex AI, legacy) |
 | Frontend | React + ReactFlow (node graph) + d3-force (physics layout) |
 | Math rendering | KaTeX via remark-math + rehype-katex |
 | Deployment | Firebase (frontend), Google Cloud Run (backend) |

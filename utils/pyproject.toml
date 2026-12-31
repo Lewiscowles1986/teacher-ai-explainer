@@ -1,0 +1,21 @@
+# Repo maintenance tooling: neither a package nor a library, so it publishes nothing and is
+# installed by nobody. It still gets a lock file and a test suite so CI can run it the same
+# way as every other unit.
+[project]
+name = "repo-utils"
+version = "0.1.0"
+description = "Repository maintenance scripts (layout checks, lockfile sync)"
+requires-python = ">=3.11,<3.13"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

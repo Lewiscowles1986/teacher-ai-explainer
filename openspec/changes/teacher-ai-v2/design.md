@@ -66,7 +66,7 @@ Use `pyperclip` for cross-platform clipboard access when the probe tool is calle
 - Platform-specific commands (`xclip`, `pbcopy`, `clip`): Works but requires platform detection. `pyperclip` handles this.
 
 ### Decision: Frontend build automation via subprocess
-The Python server checks if `whiteboard-dashboard/dist/` exists on startup. If not, it runs `npm install && npm run build` via subprocess. This keeps the setup friction-free.
+The Python server checks if `projects/frontend/dist/` exists on startup. If not, it runs `npm install && npm run build` via subprocess. This keeps the setup friction-free.
 
 **Alternatives considered:**
 - Require manual build: More steps for the user. Bad for "download and run."
@@ -119,16 +119,25 @@ teacher_ai.py (--mode standalone|mcp)
 ### File Layout
 
 ```
-teacher_ai.py              # Entrypoint (argparse, shared startup)
-teacher_ai/
-  __init__.py
-  standalone.py            # Standalone mode handler (LiteLLM + WebSocket)
-  mcp_server.py            # MCP mode handler
-  session_manager.py       # SQLite persistence
-  settings.py              # JSON settings store
-  websocket_server.py      # Shared WS broadcast server
-main.py                    # Kept for backward compat
+projects/backend/
+  teacher_ai.py            # Entrypoint (argparse, shared startup)
+  teacher_ai/
+    __init__.py
+    standalone.py          # Standalone mode handler (LiteLLM + WebSocket)
+    mcp_server.py          # MCP mode handler
+    websocket_server.py    # Shared WS broadcast server
+  main.py                  # Kept for backward compat
+libs/teacher_ai_core/
+  teacher_ai_core/
+    session_manager.py     # SQLite persistence
+    settings.py            # JSON settings store
+    config.py              # Env-driven bind resolution
+projects/frontend/         # React + Vite whiteboard UI
 ```
+
+Python units are isolated (own manifest, own `uv.lock`, own `.venv`); `projects/backend`
+consumes `libs/teacher_ai_core` by path, and `libs/` never imports from `projects/`.
+See the repo `AGENTS.md` for the enforced rules.
 
 ### SQLite Schema
 

@@ -7,6 +7,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,11 +16,15 @@ os.environ["LITELLM_TELEMETRY"] = "False"
 
 from litellm import completion
 
-from teacher_ai.session_manager import SessionManager
-from teacher_ai.settings import Settings
+from teacher_ai_core.session_manager import SessionManager
+from teacher_ai_core.settings import Settings
 
 DEFAULT_PROVIDER = "gemini"
 DEFAULT_MODEL = "gemini-2.5-pro"
+
+# Resolved from the package rather than the shell's cwd, so running the server from the
+# repo root, projects/backend, or a container workdir behaves the same.
+SYSTEM_PROMPT_PATH = Path(__file__).resolve().parent.parent / "System_Prompt.md"
 
 app = FastAPI()
 
@@ -90,8 +95,7 @@ async def health():
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
 
-    with open("System_Prompt.md", "r") as f:
-        sys_inst = f.read()
+    sys_inst = SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
 
     sess = session_mgr.create_session(title="New Reasoning Session")
     session_id = sess["id"]

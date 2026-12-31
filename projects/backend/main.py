@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,6 +12,9 @@ from google import genai
 from google.genai import types
 
 app = FastAPI()
+
+# Resolved from this file rather than the shell's cwd (see teacher_ai/standalone.py).
+SYSTEM_PROMPT_PATH = Path(__file__).resolve().parent / "System_Prompt.md"
 
 # Allow the Vite dev server and Firebase-hosted frontends to connect
 origins = [
@@ -70,8 +74,7 @@ async def health():
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
 
-    with open("System_Prompt.md", "r") as f:
-        sys_inst = f.read()
+    sys_inst = SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
 
     try:
         while True:

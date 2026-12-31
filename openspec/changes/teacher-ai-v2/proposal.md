@@ -36,7 +36,7 @@ The current prototype is tied to Google Cloud (Vertex AI + Gemini + Cloud Run + 
 - `teacher_ai/` package added with `standalone.py`, `mcp_server.py`, `session_manager.py`, `settings.py`, `websocket_server.py`
 - `requirements.txt` → stripped of Vertex AI, GCP, and unused ML packages; add `litellm`, `mcp`, `websockets`, `pyperclip`
 - `Dockerfile`, `.gcloudignore`, `firebase.json`, `.firebaserc` → removed
-- `whiteboard-dashboard/src/*.jsx` → renamed to `.tsx`, types added
-- `whiteboard-dashboard/package.json` → add missing deps, add `typescript`, `tsconfig.json`
+- `projects/frontend/src/*.jsx` → renamed to `.tsx`, types added
+- `projects/frontend/package.json` → add missing deps, add `typescript`, `tsconfig.json`
 - `System_Prompt.md` → embedded in MCP tool descriptions
 - New files: `.env.example`, `tsconfig.json`, `src/types.ts`, `src/SessionSidebar.tsx`, `src/SettingsPanel.tsx`
